@@ -64,3 +64,5 @@ INSERT INTO inspection (allocation_id, technician_id, inspected_at, outcome) VAL
     (3, 4, '2026-11-23 11:00', 'returned_ok'),
     (4, 4, '2026-11-23 11:00', 'damaged'),
     (5, 4, '2026-11-23 11:00', 'returned_ok');
+    
+UPDATE model_unit SET status = 'damaged' WHERE serial_number = 'NOV-002';

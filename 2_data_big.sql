@@ -58,12 +58,21 @@ SELECT a.allocation_id, 3, g.end_time - interval '1 hour'
 FROM gen g JOIN order_item oi ON oi.order_id = g.order_id JOIN allocation a ON a.orderitem_id = oi.orderitem_id
 WHERE g.status = 'closed';
 
--- ~3% damaged
+-- approx 3% damaged
 INSERT INTO inspection (allocation_id, technician_id, inspected_at, outcome)
 SELECT a.allocation_id, 4, g.end_time + interval '1 hour',
        CASE WHEN random() < 0.03 THEN 'damaged' ELSE 'returned_ok' END
 FROM gen g JOIN order_item oi ON oi.order_id = g.order_id JOIN allocation a ON a.orderitem_id = oi.orderitem_id
 WHERE g.status = 'closed';
+
+-- R2b: a unit whose latest rental was inspected as damaged becomes damaged;UPDATE model_unit mu SET status = 'damaged'
+FROM (SELECT DISTINCT ON (a.unit_id) a.unit_id, i.outcome
+      FROM allocation a LEFT JOIN inspection i ON i.allocation_id = a.allocation_id
+      WHERE a.status = 'active'
+      ORDER BY a.unit_id, lower(a.period) DESC) AS last_rental
+WHERE mu.unit_id = last_rental.unit_id
+  AND mu.serial_number LIKE 'GEN-%'
+  AND last_rental.outcome = 'damaged';
 
 SELECT setval(pg_get_serial_sequence('rental_order', 'order_id'), (SELECT max(order_id) FROM rental_order));
 ANALYZE;
