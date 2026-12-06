@@ -14,12 +14,13 @@ SELECT mu.serial_number FROM model_unit mu
 WHERE mu.model_id = 1 AND mu.status = 'available'
   AND NOT EXISTS (SELECT 1 FROM allocation a WHERE a.unit_id = mu.unit_id AND a.status = 'active'
                   AND a.period && '[2026-11-25 09:00, 2026-11-27 20:00)'::tstzrange);
--- confirm + book units in one transaction
+-- (from R2: lock units, book only 'available' ones)
 BEGIN;
 UPDATE rental_order SET status = 'confirmed' WHERE order_id = 4;
-INSERT INTO allocation (orderitem_id, unit_id, period) VALUES
-    (6, 1, '[2026-11-25 09:00, 2026-11-27 20:00)'),   -- allocation 8: AUR-001
-    (6, 2, '[2026-11-25 09:00, 2026-11-27 20:00)');   -- allocation 9: AUR-002
+SELECT unit_id, status FROM model_unit WHERE unit_id IN (1, 2) FOR UPDATE;
+INSERT INTO allocation (orderitem_id, unit_id, period)
+SELECT 6, unit_id, '[2026-11-25 09:00, 2026-11-27 20:00)' FROM model_unit   -- allocation 8: AUR-001, 9: AUR-002
+WHERE unit_id IN (1, 2) AND status = 'available' ORDER BY unit_id;
 COMMIT;
 -- hand over
 INSERT INTO handover VALUES (8, 3, '2026-11-25 08:45', 'ok'), (9, 3, '2026-11-25 08:45', 'ok');
@@ -38,7 +39,7 @@ WHERE order_id = 4
                   LEFT JOIN inspection i USING (allocation_id)
                   WHERE oi.order_id = 4 AND i.allocation_id IS NULL);
 
--- Case 1: partial + late return. Order 5, Kyiv Expo, 2 Nova, 28.11–30.11 
+-- Case A: partial + late return. Order 5, Kyiv Expo, 2 Nova, 28.11–30.11 
 INSERT INTO rental_order (customer_id, coordinator_id, status, start_time, end_time)
 VALUES (2, 1, 'picked_up', '2026-11-28 10:00', '2026-11-30 10:00');
 INSERT INTO order_item (order_id, model_id, quantity) VALUES (5, 2, 2);
@@ -66,12 +67,18 @@ INSERT INTO allocation (orderitem_id, unit_id, period)
 VALUES (8, 3, '[2026-12-01 09:00, 2026-12-03 20:00)');   -- allocation 12: AUR-003
 INSERT INTO handover VALUES (12, 3, '2026-12-01 08:45', 'ok');
 INSERT INTO unit_return VALUES (12, 3, '2026-12-03 17:00');
--- inspection shows damaged -> unit becomes damaged (cannot be booked) 
-BEGIN;
-INSERT INTO inspection VALUES (12, 4, '2026-12-03 19:00', 'damaged');
-UPDATE model_unit SET status = 'damaged' WHERE unit_id = 3;
-UPDATE rental_order SET status = 'closed' WHERE order_id = 6;
-COMMIT;
+-- R2b: inspection shows damaged -> unit becomes damaged (cannot be booked) 
+WITH new_inspection AS (
+    INSERT INTO inspection VALUES (12, 4, '2026-12-03 19:00', 'damaged') RETURNING allocation_id, outcome)
+UPDATE model_unit mu SET status = ni.outcome
+FROM new_inspection ni JOIN allocation a USING (allocation_id)
+WHERE mu.unit_id = a.unit_id AND ni.outcome IN ('damaged', 'lost');
+-- close (R3): every handed-over unit is inspected -> UPDATE 1
+UPDATE rental_order SET status = 'closed'
+WHERE order_id = 6
+  AND NOT EXISTS (SELECT 1 FROM handover h JOIN allocation a USING (allocation_id)
+                  JOIN order_item oi USING (orderitem_id) LEFT JOIN inspection i USING (allocation_id)
+                  WHERE oi.order_id = 6 AND i.allocation_id IS NULL);
 
 --  Result: one row = one booked unit in orders 4–6 
 SELECT oi.order_id, o.status, mu.serial_number, o.end_time, r.returned_at, i.outcome, mu.status AS unit_status
